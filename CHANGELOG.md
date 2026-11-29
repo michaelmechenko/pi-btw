@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased
+
+### Fixed
+- BTW tools are limited to the parent’s active tools, including read-only and reused side threads. This applies to built-ins, opted-in extension tools and SSH workspace tools.
+- `PI_BTW_WIDTH_KEY` can override the overlay width shortcut. `Alt+W` remains the default.
+
 ## [0.8.1] - 2026-11-03
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1 and 1.5.0.

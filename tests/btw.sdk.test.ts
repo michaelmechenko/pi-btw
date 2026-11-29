@@ -100,11 +100,15 @@ async function fixture(withExtension = false, withToolHistory = false) {
   const loader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
     noPromptTemplates: true, noContextFiles: true,
-    extensionFactories: [btwExtension, (pi) => pi.registerTool({
-      name: "unavailable_parent_tool", label: "Parent tool", description: "Parent-only fixture",
-      parameters: { type: "object", properties: {} },
-      execute: async () => ({ content: [{ type: "text", text: "parent-only fact" }], details: {} }),
-    })],
+    extensionFactories: [btwExtension, (pi) => {
+      for (const name of ["unavailable_parent_tool", ...(withExtension ? ["lookup_fact"] : [])]) {
+        pi.registerTool({
+          name, label: "Parent tool", description: "Parent fixture",
+          parameters: { type: "object", properties: {} },
+          execute: async () => ({ content: [{ type: "text", text: "parent fixture fact" }], details: {} }),
+        });
+      }
+    }],
     systemPrompt: "Project instruction sentinel. Parent can use unavailable_parent_tool.",
   });
   await loader.reload();
@@ -115,6 +119,7 @@ async function fixture(withExtension = false, withToolHistory = false) {
   sessions.push(session);
   const errors: unknown[] = [];
   await session.bindExtensions({ onError: (error) => errors.push(error) });
+  session.setActiveToolsByName(["read", "bash", "edit", "write", "grep", "find", "ls", "unavailable_parent_tool", ...(withExtension ? ["lookup_fact"] : [])]);
   // Exercise a populated parent history, including Pi's persisted system/tool
   // messages on newer releases, before creating any child session.
   await session.prompt("parent request sentinel");
@@ -139,10 +144,24 @@ async function fixture(withExtension = false, withToolHistory = false) {
     await registered!.handler(args, session.extensionRunner.createCommandContext());
     expect(errors).toEqual([]);
   };
-  return { sessionManager, requests, command, marker, parentAnswers };
+  return { session, sessionManager, requests, command, marker, parentAnswers };
 }
 
 describe("BTW commands with the real Pi SDK", () => {
+  it("intersects each tool mode with the parent, including queued follow-ups", async () => {
+    const { session, command, requests } = await fixture();
+    session.setActiveToolsByName(["read", "bash"]);
+    await command("btw", "first");
+    expect(requests.at(-1)?.tools).toEqual(["read", "bash"]);
+    session.setActiveToolsByName(["read"]);
+    await command("btw", "existing child must drop bash");
+    expect(requests.at(-1)?.tools).toEqual(["read"]);
+    await command("btw:ask", "read-only stays restricted instead of adding grep");
+    expect(requests.at(-1)?.tools).toEqual(["read"]);
+    session.setActiveToolsByName([]);
+    await command("btw:ask", "an empty parent ceiling stays empty");
+    expect(requests.at(-1)?.tools).toEqual([]);
+  });
   it.each([
     { command: "btw", inheritsContext: true, tools: ["read", "bash", "edit", "write"] },
     { command: "btw:tangent", inheritsContext: false, tools: ["read", "bash", "edit", "write"] },

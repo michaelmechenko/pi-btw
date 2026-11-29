@@ -8,6 +8,7 @@ import btwExtension, {
   describeFocusShortcuts,
   isValidFocusShortcut,
   resolveBtwFocusShortcuts,
+  resolveBtwWidthShortcut,
 } from "../extensions/btw";
 
 const {
@@ -687,7 +688,7 @@ function createHarness(
     getSessionName: vi.fn() as any,
     setLabel: vi.fn() as any,
     exec: vi.fn() as any,
-    getActiveTools: vi.fn(() => []) as any,
+    getActiveTools: vi.fn(() => ["read", "bash", "edit", "write", "grep", "find", "ls", "web_search", "fetch_content", "load_web_tools"]) as any,
     getAllTools: vi.fn(() => []) as any,
     setActiveTools: vi.fn() as any,
     getCommands: vi.fn(() => Array.from(commands.values())) as any,
@@ -1055,14 +1056,33 @@ describe("btw runtime behavior", () => {
       sources: ["npm:pi-web-access"], parentExtensionPaths: ["/parent/web.ts"],
     }));
     const { session, options, promptCalls } = subSessionRecords[0];
-    expect(options.noTools).toBe("builtin");
-    expect(options).not.toHaveProperty("tools");
+    expect(options.tools).toEqual(["read", "bash", "edit", "write", "web_search", "fetch_content", "load_web_tools"]);
     expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write", "web_search", "fetch_content"]);
     expect(session.bindExtensions).toHaveBeenCalledWith({ onError: expect.any(Function) });
     expect(session.bindExtensions.mock.invocationCallOrder[0]).toBeLessThan(session.prompt.mock.invocationCallOrder[0]);
     expect(promptCalls[0].context.systemPrompt).toContain(
       "Available tools in this BTW session: read, bash, edit, write, web_search, fetch_content.",
     );
+  });
+
+  it("does not re-enable tools outside the parent ceiling after startup", async () => {
+    const harness = createHarness();
+    vi.mocked(harness.api.getActiveTools).mockReturnValue(["read"]);
+    allowExtensionTools();
+    createAgentSessionMock.mockImplementation(async (options: any) => {
+      const result = createMockAgentSession(options);
+      result.session.bindExtensions.mockImplementation(async () => {
+        result.session.setActiveToolsByName(["read", "write", "web_search"]);
+      });
+      return result;
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "first question");
+    const { session, options, promptCalls } = subSessionRecords[0];
+    expect(options.tools).toEqual(["read"]);
+    expect(session.getActiveToolNames()).toEqual(["read"]);
+    expect(promptCalls[0].context.systemPrompt.split("<btw_capabilities>")[1]).toContain("Available tools in this BTW session: read.");
   });
 
   it("uses the current tool surface in the capability note after startup changes", async () => {
@@ -1128,7 +1148,7 @@ describe("btw runtime behavior", () => {
     await harness.runSessionStart();
     await harness.command("btw:ask", "remote question");
     expect(createBtwSshWorkspaceMock).toHaveBeenCalledWith(harness.api, expect.anything(), true);
-    expect(subSessionRecords[0].options.customTools).toBe(workspace.tools);
+    expect(subSessionRecords[0].options.customTools).toEqual(workspace.tools);
     expect(subSessionRecords[0].options.tools).toEqual(["read", "grep", "find", "ls"]);
     expect(readBtwExtensionSourcesMock).not.toHaveBeenCalled();
     expect(harness.latestOverlayComponent()["modeText"].text).toContain(workspace.label);
@@ -2802,7 +2822,7 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Alt+w width");
+    expect(overlay.hintsText.text).toContain("Alt+W width");
   });
 
   it("toggles the overlay between window and full-width layouts on Alt+w, preserving the draft", async () => {
@@ -3660,6 +3680,14 @@ describe("btw runtime behavior", () => {
     }
   });
 });
+describe("configurable BTW width shortcut", () => {
+  it("normalizes a valid override and falls back to Alt+W otherwise", () => {
+    expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEY: " Alt+Shift+/ " })).toBe("alt+shift+/");
+    expect(resolveBtwWidthShortcut({ PI_BTW_WIDTH_KEY: "ctrl+ctrl+w" })).toBe("alt+w");
+    expect(resolveBtwWidthShortcut({})).toBe("alt+w");
+  });
+});
+
 describe("configurable BTW focus shortcuts", () => {
   it("uses the built-in defaults when PI_BTW_FOCUS_KEYS is unset or blank", () => {
     expect(resolveBtwFocusShortcuts({})).toEqual(["alt+/", "super+/", "ctrl+alt+w"]);

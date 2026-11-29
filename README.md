@@ -94,7 +94,7 @@ pi install /absolute/path/to/pi-btw
 
 ## Overlay controls
 
-- `Alt+w` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
+- `Alt+W` toggles the overlay between the framed window layout and a full-width layout. Set `PI_BTW_WIDTH_KEY="alt+shift+/"` (or another Pi key ID) to override it.
 - full-width mode makes terminal Shift+drag selection capture only the dialog's own text, which is handy for copying without pulling in surrounding main-screen content
 - window mode keeps the full box frame; full-width mode drops the side borders and corner glyphs (keeping only horizontal rules) so those border columns never land inside a drag selection
 - `Alt+/`, `Super+/`, or `Ctrl+Alt+W` toggles focus between BTW and the main editor without closing the overlay
@@ -174,7 +174,8 @@ BTW is implemented as an actual pi sub-session with its own in-memory session st
 
 - contextual `/btw` threads seed that sub-session from the current main-session branch while filtering out BTW-visible notes from the parent context
 - `/btw:tangent` starts the same BTW UI in a contextless mode with no inherited main-session conversation
-- `/btw:ask` seeds the same main-session context as `/btw` but restricts the child session's tool surface to pi's read-only tools, so the boundary is structural rather than prompt-based
+- `/btw:ask` seeds the same main-session context as `/btw` but uses only Pi's read-only tools.
+- Every side thread is additionally capped by the parent's active tools. Before each request, reused children drop tools that the parent has since disabled. Use `/btw:clear` to start a fresh thread after re-enabling tools.
 - BTW can inherit the main thread model/thinking settings or use BTW-only overrides via `/btw:model` and `/btw:thinking`
 - `/btw:summarize` uses the current effective BTW model but keeps thinking off
 - the overlay transcript/status line is driven from sub-session events, so tool activity, streaming deltas, failures, and recovery are all visible without scraping rendered output
@@ -206,8 +207,7 @@ packages are resolved into a separate BTW cache under the agent directory's
 need reproducible behavior.
 
 Only listed sources are loaded. BTW runs their lifecycle handlers headlessly
-(`ctx.hasUI === false`) and exposes their tools alongside `read`, `bash`,
-`edit`, and `write`, including tools registered at startup. The capability
+(`ctx.hasUI === false`) and exposes only their tools that are also active in the parent, including tools registered at startup. Built-in BTW tools use the same parent ceiling. The capability
 note follows the child's active tools. Load/startup errors stop child creation
 and are reported with the failing source; clear, mode/model changes, and parent
 shutdown run extension cleanup before disposal.
