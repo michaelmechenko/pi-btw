@@ -169,7 +169,13 @@ function matchesBtwFocusShortcut(data: string): boolean {
 }
 
 /** Toggles the overlay between framed "window" width and edge-to-edge "full" width. */
-const BTW_WIDTH_TOGGLE_SHORTCUT: KeyId = Key.alt("w");
+export function resolveBtwWidthShortcut(env: NodeJS.ProcessEnv = process.env): KeyId {
+  const key = env.PI_BTW_WIDTH_KEY?.trim().toLowerCase();
+  return key && isValidFocusShortcut(key) ? (key as KeyId) : Key.alt("w");
+}
+
+const BTW_WIDTH_TOGGLE_SHORTCUT = resolveBtwWidthShortcut();
+const BTW_WIDTH_TOGGLE_SHORTCUT_LABEL = formatFocusShortcutLabel(BTW_WIDTH_TOGGLE_SHORTCUT);
 
 function matchesBtwWidthToggle(data: string): boolean {
   return matchesKey(data, BTW_WIDTH_TOGGLE_SHORTCUT);
@@ -489,13 +495,15 @@ function formatModelRef(model: Pick<SessionModel, "provider" | "id" | "api">): s
 /**
  * Tool surfaces keyed by BTW mode. Read-only mode exposes only pi's built-in
  * read-only tools so the child session cannot mutate the workspace; every other
- * mode matches pi's default coding-agent toolset (read/bash/edit/write).
+ * mode starts from pi's default coding-agent toolset (read/bash/edit/write).
+ * Both are narrowed to the parent's active tools.
  */
 const BTW_TOOLS_BY_MODE: Record<BtwThreadMode, readonly string[]> = {
   contextual: ["read", "bash", "edit", "write"],
   tangent: ["read", "bash", "edit", "write"],
   readonly: ["read", "grep", "find", "ls"],
 };
+const BUILTIN_TOOL_NAMES = new Set([...Object.values(BTW_TOOLS_BY_MODE).flat(), "powershell"]);
 
 function withoutParentToolDeclarations(message: Message): Message {
   if ((message as { role: string }).role !== "system") return message;
@@ -1724,7 +1732,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
     const status = this.getStatus() ?? "Ready. Enter submits; Escape dismisses without clearing.";
     this.statusTextValue = status;
     this.statusText.setText(this.statusTextValue);
-    this.hintsTextValue = `↑↓ select/scroll · Tab complete · Enter · ${BTW_FOCUS_SHORTCUTS_LABEL} focus · Alt+w width · Esc`;
+    this.hintsTextValue = `↑↓ select/scroll · Tab complete · Enter · ${BTW_FOCUS_SHORTCUTS_LABEL} focus · ${BTW_WIDTH_TOGGLE_SHORTCUT_LABEL} width · Esc`;
     this.hintsText.setText(this.hintsTextValue);
     this.tui.requestRender();
   }
@@ -1830,8 +1838,8 @@ export default function (pi: ExtensionAPI) {
     }
     setOverlayStatus(
       overlayWidthMode === "full"
-        ? "Full-width mode. Shift+drag now selects only the dialog. Alt+w to restore the window."
-        : "Window mode. Alt+w switches to full-width for clean copy selection.",
+        ? `Full-width mode. Shift+drag now selects only the dialog. ${BTW_WIDTH_TOGGLE_SHORTCUT_LABEL} to restore the window.`
+        : `Window mode. ${BTW_WIDTH_TOGGLE_SHORTCUT_LABEL} switches to full-width for clean copy selection.`,
       ctx,
     );
   }
@@ -2130,7 +2138,8 @@ export default function (pi: ExtensionAPI) {
       sessionManager.appendMessage(message);
     }
 
-    const builtinTools = BTW_TOOLS_BY_MODE[mode];
+    const parentTools = new Set(pi.getActiveTools());
+    const builtinTools = BTW_TOOLS_BY_MODE[mode].filter((name) => parentTools.has(name));
     const workspaceMode = await readBtwWorkspaceMode({ cwd: ctx.cwd, agentDir, projectTrusted: ctx.isProjectTrusted() });
     const workspace = workspaceMode === "ssh" ? await createBtwSshWorkspace(pi, ctx, mode === "readonly") : undefined;
     const workspaceIdentity = workspace?.identity ?? `local:${ctx.cwd}`;
@@ -2145,10 +2154,11 @@ export default function (pi: ExtensionAPI) {
       model: settings.model,
       ...modelRuntimeOptions,
       thinkingLevel: settings.thinkingLevel,
-      ...(workspace ? { customTools: workspace.tools } : {}),
-      // Extension sessions need a live registry for tools registered at startup
-      // or later. Read-only sessions keep the structural built-in allowlist.
-      ...(extensionResources ? { noTools: "builtin" as const } : { tools: [...builtinTools] }),
+      ...(workspace ? { customTools: workspace.tools.filter((tool) => builtinTools.includes(tool.name)) } : {}),
+      // An explicit SDK allowlist also gates tools registered at child startup.
+      tools: extensionResources
+        ? [...builtinTools, ...[...parentTools].filter((name) => !BUILTIN_TOOL_NAMES.has(name))]
+        : builtinTools,
       resourceLoader: createBtwResourceLoader(
         ctx, () => childSession?.getActiveToolNames() ?? builtinTools, [BTW_SYSTEM_PROMPT], extensionResources, workspace?.label,
       ),
@@ -2169,11 +2179,10 @@ export default function (pi: ExtensionAPI) {
           throw new Error(extensionsResult.errors.map((error) => `${error.path}: ${error.error}`).join("\n"));
         }
         const collectToolNames = () => {
-          const builtinNames = new Set(["read", "bash", "edit", "write", "grep", "find", "ls", "powershell"]);
           const extensionNames = new Set<string>();
           for (const extension of extensionsResult.extensions) {
             for (const name of extension.tools.keys()) {
-              if (builtinNames.has(name) || extensionNames.has(name)) {
+              if (BUILTIN_TOOL_NAMES.has(name) || extensionNames.has(name)) {
                 throw new Error(`BTW extension tool name collision: ${name}.`);
               }
               extensionNames.add(name);
@@ -2181,7 +2190,7 @@ export default function (pi: ExtensionAPI) {
           }
           return [...extensionNames];
         };
-        session.setActiveToolsByName([...builtinTools, ...collectToolNames()]);
+        session.setActiveToolsByName([...builtinTools, ...collectToolNames().filter((name) => parentTools.has(name))]);
         const startupErrors: string[] = [];
         let starting = true;
         await session.bindExtensions({
@@ -2194,6 +2203,7 @@ export default function (pi: ExtensionAPI) {
         starting = false;
         if (startupErrors.length > 0) throw new Error(startupErrors.join("\n"));
         collectToolNames();
+        restrictBtwTools(session);
       } catch (error) {
         try {
           await session.abort();
@@ -2205,6 +2215,15 @@ export default function (pi: ExtensionAPI) {
     }
 
     return { session, mode, subscriptions: new Set(), sideThreadStartIndex, promptQueue: Promise.resolve(), hasExtensions, workspace, workspaceIdentity };
+  }
+
+  // A cached child may outlive a change of parent access mode. Reapply the
+  // ceiling after startup and immediately before each queued request.
+  function restrictBtwTools(session: AgentSession): void {
+    const parentTools = new Set(pi.getActiveTools());
+    const childTools = session.getActiveToolNames();
+    const allowed = childTools.filter((name) => parentTools.has(name));
+    if (allowed.length !== childTools.length) session.setActiveToolsByName(allowed);
   }
 
   function ensureBtwSession(ctx: ExtensionCommandContext, mode: BtwThreadMode): Promise<BtwSessionRuntime | null> {
@@ -2811,6 +2830,7 @@ export default function (pi: ExtensionAPI) {
 
     try {
       sessionRuntime.workspace?.assertCurrent();
+      restrictBtwTools(session);
       await session.prompt(question, { source: "extension" });
       if (!isCurrentGeneration()) {
         return;
